@@ -26,5 +26,6 @@
     const rep = await 租约台.postJSON('/api/互证/跑', {});
     document.getElementById('互证出').textContent = JSON.stringify(rep, null, 2);
     await 租约台.刷新概览指标('指标');
+    await 租约台.刷新互证灯();
   };
 })();

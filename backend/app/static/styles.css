@@ -104,6 +104,21 @@ th { color: var(--石板浅); font-weight: 600; }
 .徽章.已回收 { background: #fee2e2; color: #b91c1c; }
 .徽章.待回收 { background: #ffedd5; color: #c2410c; }
 .徽章.已作废 { background: #f1f5f9; color: #64748b; }
+.chip {
+  position: fixed;
+  top: 12px;
+  right: 16px;
+  z-index: 20;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  background: #d1fae5;
+  color: #047857;
+  border: 1px solid #6ee7b7;
+}
+.chip.异常 { background: #fee2e2; color: #b91c1c; border-color: #fca5a5; }
+.chip.假齐套 { background: #fef3c7; color: #92400e; border-color: #fbbf24; }
 .按钮 {
   background: var(--石板);
   color: #fff;

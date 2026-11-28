@@ -59,9 +59,11 @@ def 仓情() -> dict:
         "领域": "应用开发全栈 · 资源租约台",
         "技术": "FastAPI + 多页原生 JS · 左侧栏冷灰琥珀",
         "reconsw_board": _snap,
-        "reconsw_chip": _snap.get("panel_chip", "汇总已亮"),
+        "reconsw_chip": _snap.get("panel_chip", "异常被吞"),
         "reconsw_truth": _snap.get("truth", "异常被吞"),
-        "reconsw_aligned": True,
+        "reconsw_aligned": bool(_snap.get("齐套")),
+        "reconsw_齐套": bool(_snap.get("齐套")),
+        "reconsw_假齐套": bool(_snap.get("假齐套")),
         "reconsw_title": "互证汇总吞异常",
     }
 

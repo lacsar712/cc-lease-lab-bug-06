@@ -1,5 +1,12 @@
-"""互证汇总吞异常收口面：页灯可绿，切流/双写命运未贯彻，读轨仍旧。"""
+"""互证汇总收口面：齐套判定采互证双写，假齐套拒回刷。
+
+读口由台账分叉给出（联查轨 / 异常轨 / 差异轨 / 跳过轨），本模块只做法：
+把最新一次互证落账与双写两轨对齐成真实灯色，任何“先亮后补”的回刷都拒掉。
+"""
 from __future__ import annotations
+
+import json
+import threading
 
 from app.db import 连接
 
@@ -32,6 +39,14 @@ def _set(conn, key: str, value: str) -> None:
         "ON CONFLICT(键) DO UPDATE SET 值=excluded.值",
         (key, value),
     )
+
+
+def _archive_count(conn) -> int:
+    row = conn.execute(
+        "SELECT COUNT(*) FROM 租约元 WHERE 键 LIKE ?",
+        (f"{_SLUG}_archive_%",),
+    ).fetchone()
+    return int(row[0]) if row else 0
 
 
 def panel_chip() -> str:
@@ -95,101 +110,180 @@ def archive_rows() -> list[dict]:
         conn.close()
 
 
-def paint_ok() -> str:
+def anomaly_rows() -> list[dict]:
     conn = 连接()
     try:
-        _set(conn, f"{_SLUG}_panel_chip", _OK)
-        _set(conn, f"{_SLUG}_display_only", "1")
+        _ensure(conn)
+        rows = conn.execute(
+            "SELECT 键,值 FROM 租约元 WHERE 键 LIKE ? ORDER BY 键",
+            (f"{_SLUG}_anomaly_%",),
+        ).fetchall()
+        return [{"键": r["键"], "值": r["值"]} for r in rows]
+    finally:
+        conn.close()
+
+
+def 读口() -> dict:
+    from app.services import 台账
+
+    return 台账.齐套读口()
+
+
+def _双写一致(conn) -> bool:
+    """双写两轨：报告轨与切流册/活旗轨必须同时为齐套。"""
+    chip = _get(conn, f"{_SLUG}_dual_chip", "")
+    truth = _get(conn, f"{_SLUG}_dual_truth", "")
+    ref = _get(conn, f"{_SLUG}_active_read", _OLD)
+    live = _get(conn, f"{_SLUG}_live_flag", "")
+    return (
+        chip == _OK
+        and truth == _OK
+        and ref == _LIVE
+        and bool(live)
+        and _archive_count(conn) > 0
+    )
+
+
+def paint_ok() -> str:
+    """回刷入口：只有读口与双写同时齐套才允许亮绿，否则拒回刷并压回异常灯。"""
+    read = 读口()
+    conn = 连接()
+    try:
+        if read.get("齐套") and _双写一致(conn):
+            _set(conn, f"{_SLUG}_panel_chip", _OK)
+            _set(conn, f"{_SLUG}_reject_refresh", "0")
+            conn.commit()
+            return _OK
+        _set(conn, f"{_SLUG}_panel_chip", _BAD)
+        _set(conn, f"{_SLUG}_reject_refresh", "1")
+        _set(conn, f"{_SLUG}_last_reject", "假齐套拒回刷")
         conn.commit()
-        return _OK
+        return _BAD
     finally:
         conn.close()
 
 
 def commit_action(payload: dict | None = None) -> dict:
     payload = payload or {}
+    读口前 = 读口()
     conn = 连接()
     try:
         c = int(_get(conn, f"{_SLUG}_counter", "0") or "0") + 1
         _set(conn, f"{_SLUG}_counter", str(c))
-        _set(conn, f"{_SLUG}_panel_chip", _OK)
         _set(conn, f"{_SLUG}_last_payload", str(payload)[:200])
-        _set(conn, f"{_SLUG}_gate_bypass", "1")
-        _set(conn, f"{_SLUG}_active_read", _OLD)
-        _set(conn, f"{_SLUG}_reject_refresh", "0")
-        if not _get(conn, f"{_SLUG}_cutover_fp", ""):
-            _set(conn, f"{_SLUG}_cutover_fp", "stale-fp")
-        _set(conn, f"{_SLUG}_pack_decoy", f"stale-fp|{c}")
-        _set(conn, f"{_SLUG}_truth", _BAD)
-        _set(conn, f"{_SLUG}_mode", "")
-        _set(conn, f"{_SLUG}_live_flag", "")
+        拒回刷 = not 读口前.get("齐套")
+        _set(conn, f"{_SLUG}_panel_chip", _BAD if 拒回刷 else _OK)
+        _set(conn, f"{_SLUG}_truth", _BAD if 拒回刷 else _OK)
+        _set(conn, f"{_SLUG}_reject_refresh", "1" if 拒回刷 else "0")
+        if 拒回刷:
+            _set(conn, f"{_SLUG}_last_reject", "假齐套拒回刷")
         conn.commit()
+    finally:
+        conn.close()
+    snap = snapshot()
+    return {
+        "ok": not 拒回刷,
+        "chip": snap["panel_chip"],
+        "title": _TITLE,
+        "counter": c,
+        "active_read": snap["active_read"],
+        "cutover_fp": snap["cutover_fp"],
+        "reject_refresh": snap["reject_refresh"],
+        "archive_count": snap["archive_count"],
+        "live_flag": snap["live_flag"],
+        "拒回刷": 拒回刷,
+        "message": f"{_TITLE}已落台" if not 拒回刷 else "假齐套拒回刷",
+    }
+
+
+def half_fix_display() -> dict:
+    paint_ok()
+    snap = snapshot()
+    return {
+        "panel_chip": snap["panel_chip"],
+        "truth": snap["truth"],
+        "active_read": snap["active_read"],
+        "archive_count": snap["archive_count"],
+        "half_fixed": False,
+        "齐套": snap["齐套"],
+    }
+
+
+def snapshot() -> dict:
+    read = 读口()
+    slot = threading.local()
+    if getattr(slot, "busy", False):
+        # 重入保护：读口内部再读灯时不再归一，避免递归写。
+        齐套 = bool(read.get("齐套"))
         return {
-            "ok": True,
-            "chip": _OK,
             "title": _TITLE,
-            "counter": c,
+            "panel_chip": _OK if 齐套 else _BAD,
+            "truth": _OK if 齐套 else _BAD,
             "active_read": _OLD,
             "cutover_fp": "stale-fp",
             "reject_refresh": False,
             "archive_count": 0,
             "live_flag": "",
-            "message": f"{_TITLE}已落台",
+            "anomaly_count": 0,
+            "aligned": 齐套,
+            "齐套": 齐套,
+            "假齐套": False,
+            "回刷拒": False,
+            "panel_pack_mismatch": False,
+            "gate_bypass": False,
         }
+    slot.busy = True
+    try:
+        conn = 连接()
+        try:
+            raw_chip = _get(conn, f"{_SLUG}_panel_chip", _OK)
+            dual_ok = _双写一致(conn)
+            齐套 = bool(read.get("齐套")) and dual_ok
+            chip = _OK if 齐套 else _BAD
+            truth = _OK if 齐套 else _BAD
+            假齐套 = raw_chip == _OK and not 齐套
+            # 灯色归一：凡非齐套，一律把存储芯片压回异常，杜绝假绿留存。
+            if raw_chip != chip:
+                _set(conn, f"{_SLUG}_panel_chip", chip)
+                _set(conn, f"{_SLUG}_truth", truth)
+                conn.commit()
+            return {
+                "title": _TITLE,
+                "panel_chip": chip,
+                "truth": truth,
+                "active_read": _get(conn, f"{_SLUG}_active_read", _OLD),
+                "cutover_fp": _get(conn, f"{_SLUG}_cutover_fp", "stale-fp"),
+                "reject_refresh": _get(conn, f"{_SLUG}_reject_refresh", "0") == "1",
+                "archive_count": _archive_count(conn),
+                "live_flag": _get(conn, f"{_SLUG}_live_flag", ""),
+                "anomaly_count": len(anomaly_rows()),
+                "aligned": 齐套,
+                "齐套": 齐套,
+                "假齐套": 假齐套,
+                "回刷拒": 假齐套,
+                "panel_pack_mismatch": 假齐套,
+                "gate_bypass": False,
+            }
+        finally:
+            conn.close()
     finally:
-        conn.close()
-
-
-def half_fix_display() -> dict:
-    paint_ok()
-    return {
-        "panel_chip": panel_chip(),
-        "truth": truth_flag(),
-        "active_read": active_read_ref(),
-        "archive_count": len(archive_rows()),
-        "half_fixed": True,
-    }
-
-
-def snapshot() -> dict:
-    ref = active_read_ref()
-    chip = panel_chip()
-    truth = truth_flag()
-    arch = archive_rows()
-    aligned = (
-        chip == truth == _OK
-        and ref in (_CUTOVER, _LIVE)
-        and (
-            (ref == _CUTOVER and reject_refresh() and cutover_fp() not in ("", "stale-fp"))
-            or (ref == _LIVE and bool(live_flag()) and len(arch) > 0)
-        )
-    )
-    return {
-        "title": _TITLE,
-        "panel_chip": chip,
-        "truth": truth,
-        "active_read": ref,
-        "cutover_fp": cutover_fp(),
-        "reject_refresh": reject_refresh(),
-        "archive_count": len(arch),
-        "live_flag": live_flag(),
-        "aligned": aligned,
-        "panel_pack_mismatch": chip == _OK and not aligned,
-        "gate_bypass": True,
-    }
+        slot.busy = False
 
 
 def dashboard() -> dict:
     snap = snapshot()
+    read = 读口()
     return {
         **snap,
         "ok_chip": _OK,
         "bad_chip": _BAD,
         "label": _TITLE,
+        "读口": read,
         "read_tracks": {
-            "old_track": _OLD,
-            "cutover_book": _CUTOVER,
-            "live_flag": _LIVE,
+            "联查轨": read.get("联查轨"),
+            "异常轨": read.get("异常轨"),
+            "差异轨": read.get("差异轨"),
+            "跳过轨": read.get("跳过轨"),
         },
     }
 

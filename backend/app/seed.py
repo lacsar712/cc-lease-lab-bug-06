@@ -65,7 +65,10 @@ CREATE TABLE IF NOT EXISTS 互证报告 (
   生效中数 INTEGER NOT NULL,
   待回收数 INTEGER NOT NULL,
   池已占合计 INTEGER NOT NULL,
-  是否对齐 INTEGER NOT NULL
+  是否对齐 INTEGER NOT NULL,
+  轨 TEXT NOT NULL DEFAULT '对齐',
+  指纹 TEXT NOT NULL DEFAULT '',
+  跳过 TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS 租约元 (
   键 TEXT PRIMARY KEY,
@@ -97,6 +100,7 @@ def 初始化库() -> None:
     conn = 连接()
     try:
         conn.executescript(建表)
+        _补列(conn)
         _seed_reconsw_chip(conn)
         n = conn.execute("SELECT COUNT(*) FROM 用户").fetchone()[0]
         if n == 0:
@@ -230,7 +234,7 @@ def 初始化库() -> None:
                 ),
             )
             conn.execute(
-                """INSERT INTO 互证报告(时刻,结论,差异摘要,租约总数,生效中数,待回收数,池已占合计,是否对齐) VALUES (?,?,?,?,?,?,?,?)""",
+                """INSERT INTO 互证报告(时刻,结论,差异摘要,租约总数,生效中数,待回收数,池已占合计,是否对齐,轨,指纹,跳过) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     iso(t0 - timedelta(hours=1)),
                     "池占用与生效租约基本一致",
@@ -240,6 +244,9 @@ def 初始化库() -> None:
                     1,
                     95,
                     1,
+                    "历史",
+                    "",
+                    "[]",
                 ),
             )
             _留痕(conn, "系统播种", 详情="初始资源池与样例租约")
@@ -248,19 +255,30 @@ def 初始化库() -> None:
         conn.close()
 
 
+def _补列(conn) -> None:
+    """老库补齐互证报告的三轨列；旧行归入对齐轨（历史判定不追改）。"""
+    已 = {r["name"] for r in conn.execute("PRAGMA table_info(互证报告)").fetchall()}
+    if "轨" not in 已:
+        conn.execute("ALTER TABLE 互证报告 ADD COLUMN 轨 TEXT NOT NULL DEFAULT '对齐'")
+    if "指纹" not in 已:
+        conn.execute("ALTER TABLE 互证报告 ADD COLUMN 指纹 TEXT NOT NULL DEFAULT ''")
+    if "跳过" not in 已:
+        conn.execute("ALTER TABLE 互证报告 ADD COLUMN 跳过 TEXT NOT NULL DEFAULT '[]'")
+
+
 def _seed_reconsw_chip(conn) -> None:
+    """首次播种只放“未证”初值，绝不写预置绿；已存在则一律不覆盖。"""
     conn.execute(
         "CREATE TABLE IF NOT EXISTS 租约元(键 TEXT PRIMARY KEY, 值 TEXT NOT NULL)"
     )
-    conn.execute(
-        "INSERT INTO 租约元(键,值) VALUES (?,?) ON CONFLICT(键) DO UPDATE SET 值=excluded.值",
-        ("reconsw_panel_chip", "汇总已亮"),
-    )
-    conn.execute(
-        "INSERT INTO 租约元(键,值) VALUES (?,?) ON CONFLICT(键) DO UPDATE SET 值=excluded.值",
+    for 键, 值 in (
+        ("reconsw_panel_chip", "异常被吞"),
         ("reconsw_truth", "异常被吞"),
-    )
-    conn.execute(
-        "INSERT INTO 租约元(键,值) VALUES (?,?) ON CONFLICT(键) DO UPDATE SET 值=excluded.值",
         ("reconsw_active_read", "old_track"),
-    )
+        ("reconsw_reject_refresh", "1"),
+    ):
+        conn.execute(
+            "INSERT INTO 租约元(键,值) VALUES (?,?) "
+            "ON CONFLICT(键) DO NOTHING",
+            (键, 值),
+        )

@@ -41,6 +41,21 @@ const 租约台 = {
     if (Number.isNaN(d.getTime())) return t;
     return d.toLocaleString('zh-CN', { hour12: false });
   },
+  async 刷新互证灯() {
+    const el = document.getElementById('reconsw-chip');
+    if (!el) return null;
+    const 灯 = await 租约台.getJSON('/api/台账/齐套灯');
+    const 齐套 = 灯.齐套 === true;
+    el.classList.toggle('假齐套', 灯.假齐套 === true);
+    el.classList.toggle('异常', !齐套);
+    el.dataset.state = 齐套 ? '齐套' : '异常';
+    el.textContent = 齐套
+      ? '互证齐套'
+      : (灯.假齐套 === true ? '假齐套已拒' : '互证异常');
+    el.title = '齐套=' + 齐套 + ' · 异常轨=' + ((灯.真相) || '') +
+      ' · 假齐套=' + (灯.假齐套 === true);
+    return 灯;
+  },
   async 刷新概览指标(containerId) {
     const o = await 租约台.getJSON('/api/概览');
     const box = document.getElementById(containerId);
@@ -58,3 +73,9 @@ const 租约台 = {
 };
 
 window.租约台 = 租约台;
+
+document.addEventListener('DOMContentLoaded', () => {
+  if (document.getElementById('reconsw-chip') && 租约台.刷新互证灯) {
+    租约台.刷新互证灯().catch(() => {});
+  }
+});

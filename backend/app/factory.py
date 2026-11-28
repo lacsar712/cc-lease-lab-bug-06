@@ -229,6 +229,14 @@ def create_app() -> FastAPI:
     def api_台账租户():
         return 台账.租户汇总()
 
+    @app.get("/api/台账/齐套灯")
+    def api_台账齐套灯():
+        return 台账.reconsw_齐套灯()
+
+    @app.get("/api/台账/齐套读口")
+    def api_台账齐套读口():
+        return 台账.齐套读口()
+
     @app.get("/api/夹具")
     def api_夹具():
         return 夹具.列表()
